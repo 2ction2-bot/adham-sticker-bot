@@ -1,4 +1,4 @@
-python-telegram-bot==21.10
-Pillow
-lottie
+python-telegram-bot>=21.0
 Pillow>=10.0.0
+pylottie-convert[webp]
+imageio-ffmpeg
