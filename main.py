@@ -27,7 +27,7 @@ logging.basicConfig(
 )
 
 TOKEN = os.getenv("BOT_TOKEN")
-STICKERS_PER_PACK = 30
+STICKERS_PER_PACK = 5
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
