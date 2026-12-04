@@ -27,22 +27,30 @@ logging.basicConfig(
 )
 
 TOKEN = os.getenv("BOT_TOKEN")
-STICKERS_PER_PACK = 5
+
+# عدد الاستيكرات داخل كل ملف
+STICKERS_PER_PACK = 20
+
+# اسم صاحب الباك
+PACK_AUTHOR = "Adham"
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "أهلاً بيك في Adham Sticker Converter 🎨\n\n"
         "ابعت رابط Sticker Pack من تيليجرام.\n"
-        "هحوّل الاستيكرات المتحركة إلى GIF وأبعتلك كل 5 استيكرات في ZIP.\n"
-        "تقدر كمان تبعت ملف .wastickers لفحص تركيبته ❤️"
+        "هحوّل الاستيكرات وأجهزها في ملفات WASTICKERS "
+        "جاهزة للتجربة على Sticker Maker Studio ❤️\n\n"
+        "وتقدر تبعت ملف .wastickers لفحص تركيبته."
     )
 
 
 async def download_sticker(context, sticker):
     file = await context.bot.get_file(sticker.file_id)
+
     output = io.BytesIO()
     await file.download_to_memory(out=output)
+
     return output.getvalue()
 
 
@@ -56,73 +64,88 @@ def convert_static(data):
     )
 
     canvas = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
+
     x = (512 - image.width) // 2
     y = (512 - image.height) // 2
+
     canvas.alpha_composite(image, (x, y))
 
     output = io.BytesIO()
-    canvas.save(output, format="PNG", optimize=True)
+
+    canvas.save(
+        output,
+        format="PNG",
+        optimize=True
+    )
 
     return output.getvalue()
 
 
-def convert_to_gif(source, target, max_duration=None):
+def convert_video_to_webp(source, target):
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
 
-    for fps in (15, 12, 10):
-        for colors in (128, 96, 64):
+    command = [
+        ffmpeg,
+        "-y",
+        "-i", str(source),
+        "-t", "3",
+        "-vf",
+        "fps=15,scale=512:512:"
+        "force_original_aspect_ratio=decrease:"
+        "flags=lanczos,"
+        "pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000",
+        "-an",
+        "-c:v", "libwebp_anim",
+        "-lossless", "0",
+        "-q:v", "75",
+        "-compression_level", "6",
+        "-loop", "0",
+        str(target)
+    ]
 
-            command = [
-                ffmpeg,
-                "-y",
-                "-i", str(source),
-            ]
+    process = subprocess.run(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE
+    )
 
-            if max_duration:
-                command += ["-t", str(max_duration)]
+    if process.returncode != 0 or not target.exists():
+        raise ValueError(
+            process.stderr.decode(
+                errors="ignore"
+            )[-1500:]
+        )
 
-            filter_graph = (
-                f"[0:v]fps={fps},"
-                "scale=512:512:force_original_aspect_ratio=decrease:"
-                "flags=lanczos,"
-                "pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,"
-                "split[s0][s1];"
-                f"[s0]palettegen=max_colors={colors}:"
-                "reserve_transparent=1[p];"
-                "[s1][p]paletteuse=dither=bayer:"
-                "bayer_scale=3:alpha_threshold=128[out]"
-            )
+    result = target.read_bytes()
 
-            command += [
-                "-filter_complex", filter_graph,
-                "-map", "[out]",
-                "-loop", "0",
-                str(target)
-            ]
+    if not result.startswith(b"RIFF") or b"WEBP" not in result[:16]:
+        raise ValueError("Invalid WEBP output")
 
-            process = subprocess.run(
-                command,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE
-            )
+    if len(result) > 8 * 1024 * 1024:
+        raise ValueError("WEBP sticker is too large")
 
-            if process.returncode != 0 or not target.exists():
-                continue
+    return result
 
-            result = target.read_bytes()
 
-            if len(result) <= 8 * 1024 * 1024:
-                return result
+def convert_video(data):
+    with tempfile.TemporaryDirectory() as folder:
 
-    raise ValueError("GIF conversion failed or file is too large")
+        source = Path(folder) / "sticker.webm"
+        target = Path(folder) / "sticker.webp"
+
+        source.write_bytes(data)
+
+        return convert_video_to_webp(
+            source,
+            target
+        )
 
 
 def convert_tgs(data):
     with tempfile.TemporaryDirectory() as folder:
 
         source = Path(folder) / "sticker.tgs"
-        intermediate = Path(folder) / "sticker.webp"
-        target = Path(folder) / "sticker.gif"
+        target = Path(folder) / "sticker.webp"
 
         source.write_bytes(data)
 
@@ -130,62 +153,66 @@ def convert_tgs(data):
         animation.load_tgs(str(source))
 
         animation.save_webp(
-            str(intermediate),
+            str(target),
             fps=min(animation.fps or 30, 30),
             quality=75,
             method=6
         )
 
-        return convert_to_gif(intermediate, target)
+        if not target.exists():
+            raise ValueError("TGS conversion failed")
 
+        result = target.read_bytes()
 
-def convert_video(data):
-    with tempfile.TemporaryDirectory() as folder:
+        if not result.startswith(b"RIFF") or b"WEBP" not in result[:16]:
+            raise ValueError("Invalid animated WEBP")
 
-        source = Path(folder) / "sticker.webm"
-        target = Path(folder) / "sticker.gif"
+        if len(result) > 8 * 1024 * 1024:
+            raise ValueError("WEBP sticker is too large")
 
-        source.write_bytes(data)
-
-        return convert_to_gif(
-            source,
-            target,
-            max_duration=3
-        )
+        return result
 
 
 def convert_sticker(data, sticker):
 
     if sticker.is_video:
-        return convert_video(data), "gif"
+        return convert_video(data), "webp"
 
     if sticker.is_animated:
-        return convert_tgs(data), "gif"
+        return convert_tgs(data), "webp"
 
     return convert_static(data), "png"
 
 
-def create_zip(stickers):
-
-    zip_buffer = io.BytesIO()
+def create_wastickers(stickers, title, author):
+    output = io.BytesIO()
 
     with zipfile.ZipFile(
-        zip_buffer,
+        output,
         "w",
-        zipfile.ZIP_DEFLATED
+        compression=zipfile.ZIP_DEFLATED
     ) as archive:
 
-        for number, (sticker_data, extension) in enumerate(
-            stickers,
-            start=1
-        ):
+        # بيانات الباك
+        archive.writestr(
+            "title.txt",
+            title.encode("utf-8")
+        )
+
+        archive.writestr(
+            "author.txt",
+            author.encode("utf-8")
+        )
+
+        # الاستيكرات تبدأ من 0
+        for number, (sticker_data, extension) in enumerate(stickers):
             archive.writestr(
-                f"sticker_{number:03}.{extension}",
+                f"{number}.{extension}",
                 sticker_data
             )
 
-    zip_buffer.seek(0)
-    return zip_buffer
+    output.seek(0)
+    return output
 
 
 async def inspect_wastickers(
@@ -214,35 +241,42 @@ async def inspect_wastickers(
 
         raw = data.getvalue()
 
-        try:
-            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
 
-                entries = archive.infolist()
+            entries = archive.infolist()
 
-                report = [
-                    "تم فتح الملف بنجاح! ✅",
-                    f"حجم الملف: {len(raw)} bytes",
-                    f"عدد الملفات الداخلية: {len(entries)}",
-                    "",
-                    "أول 25 ملف:"
-                ]
+            report = [
+                "تم فتح الملف بنجاح! ✅",
+                f"حجم الملف: {len(raw)} bytes",
+                f"عدد الملفات الداخلية: {len(entries)}",
+                "",
+                "الملفات الداخلية:"
+            ]
 
-                for item in entries[:25]:
-                    report.append(
-                        f"{item.filename} — {item.file_size} bytes"
-                    )
-
-                await update.message.reply_text(
-                    "\n".join(report)
+            for item in entries[:30]:
+                report.append(
+                    f"{item.filename} — {item.file_size} bytes"
                 )
 
-        except zipfile.BadZipFile:
-
             await update.message.reply_text(
-                "الملف ليس ZIP عاديًا.\n"
-                f"الحجم: {len(raw)} bytes\n"
-                f"أول 20 byte: {raw[:20].hex()}"
+                "\n".join(report)
             )
+
+            # عرض محتوى بيانات الباك
+            for name in ("title.txt", "author.txt"):
+                if name in archive.namelist():
+                    value = archive.read(name).decode(
+                        "utf-8",
+                        errors="replace"
+                    )
+                    await update.message.reply_text(
+                        f"{name}:\n{value}"
+                    )
+
+    except zipfile.BadZipFile:
+        await update.message.reply_text(
+            "الملف ليس ZIP صالحًا."
+        )
 
     except Exception:
         logging.exception("Wastickers inspection failed")
@@ -256,7 +290,6 @@ async def handle_link(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE
 ):
-
     link = update.message.text.strip()
 
     match = re.search(
@@ -277,7 +310,9 @@ async def handle_link(
     )
 
     try:
-        sticker_set = await context.bot.get_sticker_set(pack_name)
+        sticker_set = await context.bot.get_sticker_set(
+            pack_name
+        )
 
         stickers = sticker_set.stickers
         total = len(stickers)
@@ -285,7 +320,7 @@ async def handle_link(
         await update.message.reply_text(
             f"لقيت الباك: {sticker_set.title}\n"
             f"عدد الاستيكرات: {total}\n\n"
-            "بدأ تحويل الاستيكرات إلى GIF ❤️"
+            "بدأ تحويل الاستيكرات إلى WEBP وPNG ❤️"
         )
 
         group = []
@@ -296,14 +331,20 @@ async def handle_link(
         for index, sticker in enumerate(stickers, start=1):
 
             try:
-                data = await download_sticker(context, sticker)
+                data = await download_sticker(
+                    context,
+                    sticker
+                )
 
                 converted_data, extension = convert_sticker(
                     data,
                     sticker
                 )
 
-                group.append((converted_data, extension))
+                group.append(
+                    (converted_data, extension)
+                )
+
                 converted += 1
 
                 logging.info(
@@ -317,26 +358,32 @@ async def handle_link(
                     "Sticker conversion failed: %s",
                     index
                 )
+
                 skipped += 1
                 continue
 
-            if len(group) == STICKERS_PER_PACK:
+            if len(group) >= STICKERS_PER_PACK:
 
                 pack_count += 1
-                zip_buffer = create_zip(group)
+
+                wastickers = create_wastickers(
+                    group,
+                    f"{sticker_set.title} {pack_count}",
+                    PACK_AUTHOR
+                )
 
                 await update.message.reply_document(
-                    document=zip_buffer,
-                    filename=f"Adham_Stickers_{pack_count}.zip",
+                    document=wastickers,
+                    filename=f"Adham_Stickers_{pack_count}.wastickers",
                     caption=(
-                        f"المجموعة رقم {pack_count} 🎨\n"
+                        f"ملف الاستيكرات رقم {pack_count} 🎨\n"
                         f"عدد الاستيكرات: {len(group)}\n"
-                        "استيكرات GIF متحركة ❤️"
+                        "صيغة WASTICKERS ❤️"
                     )
                 )
 
                 logging.info(
-                    "Pack %s sent successfully",
+                    "WASTICKERS pack %s sent",
                     pack_count
                 )
 
@@ -345,15 +392,20 @@ async def handle_link(
         if group:
 
             pack_count += 1
-            zip_buffer = create_zip(group)
+
+            wastickers = create_wastickers(
+                group,
+                f"{sticker_set.title} {pack_count}",
+                PACK_AUTHOR
+            )
 
             await update.message.reply_document(
-                document=zip_buffer,
-                filename=f"Adham_Stickers_{pack_count}.zip",
+                document=wastickers,
+                filename=f"Adham_Stickers_{pack_count}.wastickers",
                 caption=(
-                    f"المجموعة رقم {pack_count} 🎨\n"
+                    f"آخر ملف رقم {pack_count} 🎨\n"
                     f"عدد الاستيكرات: {len(group)}\n"
-                    "آخر مجموعة ❤️"
+                    "صيغة WASTICKERS ❤️"
                 )
             )
 
@@ -364,11 +416,12 @@ async def handle_link(
             return
 
         await update.message.reply_text(
-            "تم الانتهاء من الباك بالكامل! 🎉\n\n"
+            "تم الانتهاء من تحويل الباك! 🎉\n\n"
             f"إجمالي الاستيكرات المحولة: {converted}\n"
-            f"عدد ملفات ZIP المرسلة: {pack_count}\n"
+            f"عدد ملفات WASTICKERS: {pack_count}\n"
             f"الاستيكرات التي تم تخطيها: {skipped}\n\n"
-            "شكراً لاستخدام Adham Sticker Converter ❤️"
+            "جرب استيراد أول ملف في Sticker Maker Studio "
+            "وقولي النتيجة ❤️"
         )
 
     except Exception:
@@ -391,7 +444,9 @@ def main():
         .build()
     )
 
-    app.add_handler(CommandHandler("start", start))
+    app.add_handler(
+        CommandHandler("start", start)
+    )
 
     app.add_handler(
         MessageHandler(
