@@ -34,8 +34,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "أهلاً بيك في Adham Sticker Converter 🎨\n\n"
         "ابعت رابط Sticker Pack من تيليجرام.\n"
-        "هحوّل الاستيكرات المتحركة إلى GIF وأبعتلك كل 30 استيكر في ZIP.\n"
-        "كل مجموعة هتوصلك أول ما تخلص ❤️"
+        "هحوّل الاستيكرات المتحركة إلى GIF وأبعتلك كل 5 استيكرات في ZIP.\n"
+        "تقدر كمان تبعت ملف .wastickers لفحص تركيبته ❤️"
     )
 
 
@@ -111,7 +111,6 @@ def convert_to_gif(source, target, max_duration=None):
 
             result = target.read_bytes()
 
-            # حد أقصى 8 ميجابايت للاستيكر الواحد
             if len(result) <= 8 * 1024 * 1024:
                 return result
 
@@ -189,6 +188,70 @@ def create_zip(stickers):
     return zip_buffer
 
 
+async def inspect_wastickers(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    document = update.message.document
+
+    if not document.file_name or not document.file_name.lower().endswith(
+        ".wastickers"
+    ):
+        await update.message.reply_text(
+            "ابعت ملف بصيغة .wastickers فقط."
+        )
+        return
+
+    await update.message.reply_text(
+        "جاري فحص ملف Sticker Maker... ⏳"
+    )
+
+    try:
+        file = await context.bot.get_file(document.file_id)
+
+        data = io.BytesIO()
+        await file.download_to_memory(out=data)
+
+        raw = data.getvalue()
+
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+
+                entries = archive.infolist()
+
+                report = [
+                    "تم فتح الملف بنجاح! ✅",
+                    f"حجم الملف: {len(raw)} bytes",
+                    f"عدد الملفات الداخلية: {len(entries)}",
+                    "",
+                    "أول 25 ملف:"
+                ]
+
+                for item in entries[:25]:
+                    report.append(
+                        f"{item.filename} — {item.file_size} bytes"
+                    )
+
+                await update.message.reply_text(
+                    "\n".join(report)
+                )
+
+        except zipfile.BadZipFile:
+
+            await update.message.reply_text(
+                "الملف ليس ZIP عاديًا.\n"
+                f"الحجم: {len(raw)} bytes\n"
+                f"أول 20 byte: {raw[:20].hex()}"
+            )
+
+    except Exception:
+        logging.exception("Wastickers inspection failed")
+
+        await update.message.reply_text(
+            "حصل خطأ أثناء فحص الملف."
+        )
+
+
 async def handle_link(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE
@@ -257,7 +320,6 @@ async def handle_link(
                 skipped += 1
                 continue
 
-            # إرسال كل 30 استيكر فور اكتمال المجموعة
             if len(group) == STICKERS_PER_PACK:
 
                 pack_count += 1
@@ -280,7 +342,6 @@ async def handle_link(
 
                 group = []
 
-        # إرسال المجموعة الأخيرة حتى لو أقل من 30
         if group:
 
             pack_count += 1
@@ -294,11 +355,6 @@ async def handle_link(
                     f"عدد الاستيكرات: {len(group)}\n"
                     "آخر مجموعة ❤️"
                 )
-            )
-
-            logging.info(
-                "Last pack %s sent successfully",
-                pack_count
             )
 
         if converted == 0:
@@ -336,6 +392,13 @@ def main():
     )
 
     app.add_handler(CommandHandler("start", start))
+
+    app.add_handler(
+        MessageHandler(
+            filters.Document.ALL,
+            inspect_wastickers
+        )
+    )
 
     app.add_handler(
         MessageHandler(
